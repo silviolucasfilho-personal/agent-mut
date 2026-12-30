@@ -529,10 +529,11 @@ GitHub. `agent_mut_peers`, `agent_mut_send` and `agent_mut_inbox` do this over M
    A switch is refused while a run is going, an agent works or a session holds a claim on a card, and when a card that
    is not archived sits in a column that the other flow lacks or has switched off; the refusal lists the cards. No card
    is moved. The active flow stays in `.agent-mut/flow.json`, the others are in `.agent-mut/flows.json`, and both are
-   shared by sync (the issues `agent-mut:flow` and `agent-mut:flows`) and restored by `rebuild`. Limits: a second
-   workspace that syncs takes the other's active flow without these refusals; a process killed in the middle of a switch
-   can leave `flows.json` naming the new flow while `flow.json` holds the old columns; the two issues are synced one
-   after the other; and `--dry-run` from the command line does not see a run of the running workspace.
+   shared by sync (the issues `agent-mut:flow` and `agent-mut:flows`) and restored by `rebuild`. A sync keeps every
+   stored flow, also one that another workspace stored. `--dry-run` reports these refusals too. Limits: a second
+   workspace that syncs takes the other's active flow without them; a process killed in the middle of a switch can leave
+   `flows.json` naming the new flow while `flow.json` holds the old columns; and the two issues are synced one after the
+   other.
 
 4. **Build agents.** In the *Agents* tab, describe an agent and let the model
    draft its instructions, or write them yourself. Then assign it to a column.

@@ -368,13 +368,32 @@ function flowsIssueBody(flows: Flows): string {
   ].join('\n');
 }
 
-/** As `syncFlow`, for `flows.json`: a local change wins, otherwise an admin's change on GitHub is taken. */
+/**
+ * Before the local `flows.json` replaces the issue: takes the stored flows that only the issue has, as another workspace
+ * stored them. A stored flow is never removed.
+ */
+async function takeMissingFlows(store: Store, github: GitHub, remote: Issue): Promise<void> {
+  const theirs = readFlows(extractJsonBlock(remote.body)).flows;
+  const known = store.flows().flows;
+  const missing = Object.entries(theirs).filter(([id]) => !Object.hasOwn(known, id));
+  if (missing.length === 0 || !(await editedByAdmin(store, github, remote))) return;
+  // Read again after that wait, so that a copy made meanwhile stays.
+  const { active, flows } = store.flows();
+  store.writeFlows({ active, flows: { ...Object.fromEntries(missing), ...flows } });
+}
+
+/**
+ * As `syncFlow`, for `flows.json`: a local change wins, otherwise an admin's change on GitHub is taken. The stored flows
+ * that only GitHub has are kept either way.
+ */
 async function syncFlows(store: Store, github: GitHub, report: SyncReport): Promise<void> {
   const remote = (await github.listIssues(FLOWS_ISSUE_LABEL, 'open')).sort((a, b) => a.number - b.number)[0];
   const local = store.sharedFlows();
   if (local && (!remote || store.flowsDirty)) {
-    if (remote) await github.editIssue(remote.number, { body: flowsIssueBody(local) });
-    else {
+    if (remote) {
+      await takeMissingFlows(store, github, remote);
+      await github.editIssue(remote.number, { body: flowsIssueBody(store.flows()) });
+    } else {
       await github.ensureLabels([{ name: FLOWS_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut stored flows' }]);
       await github.createIssue({ title: 'agent-mut flows', body: flowsIssueBody(local), labels: [FLOWS_ISSUE_LABEL] });
     }

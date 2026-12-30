@@ -13,6 +13,7 @@ import type { ApiContext } from './api/areas.ts';
 import { createRedactor, free } from './api/redact.ts';
 import { StateStream } from './api/stream.ts';
 import { healthState } from './agents/actions/doctor.ts';
+import { busyNow } from './agents/actions/flow.ts';
 import { settingsLine } from './agents/actions/settings.ts';
 import { builtinAgents, changeSpec } from './agents/builtin.ts';
 import type { Bus } from './bus/bus.ts';
@@ -278,11 +279,12 @@ export function createApp(options: {
 
       // What is open in one answer, for the command line. With `?view=1`, also the state that `render` and `status` write
       // their answer from. `project` tells the command line whose workspace this is. `messages` is for an earlier one.
+      // `busy` is there while a run or an agent works, for a dry run of the command line.
       if (request.method === 'GET' && url.pathname === '/api/snapshot') {
         const asked = url.searchParams.get('view') === '1';
         // As an area does: what another process wrote is read first.
         if (asked) store.readChanges();
-        return send(response, 200, JSON.stringify({ project: store.projectDir, ...state, open: dashboard.state.all(), messages: restartMessages(), ...(asked ? { view: view() } : {}) }));
+        return send(response, 200, JSON.stringify({ project: store.projectDir, ...state, open: dashboard.state.all(), messages: restartMessages(), busy: busyNow(runtime.context), ...(asked ? { view: view() } : {}) }));
       }
 
       if (request.method === 'GET' && url.pathname === '/api/state') {

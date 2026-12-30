@@ -364,6 +364,10 @@ test('rebuild: the flow is listed when edited, or changed and never shared', asy
   assert.deepEqual(only(store, 'flow'), []);
   store.setFlow({ ...store.flow, name: 'Mine' }, { dirty: true });
   assert.deepEqual(only(store, 'flow'), ['the flow']);
+
+  const copied = new Store(tempProject());
+  copied.copyFlow('mine');
+  assert.deepEqual(only(copied, 'flow'), ['the stored flows']);
 });
 
 test('rebuild: agents never shared, edited, refused or pending deletion are listed; untouched seed agents are not', async () => {

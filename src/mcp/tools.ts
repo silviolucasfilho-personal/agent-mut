@@ -18,6 +18,7 @@ import type { Llm } from '../agents/llm.ts';
 import type { ChecksOptions } from '../agents/checks.ts';
 import type { ProgramLookup } from '../agents/harness.ts';
 import { closeNames } from '../cli/actions.ts';
+import { busyNow } from '../agents/actions/flow.ts';
 import { dryRun } from '../cli/change.ts';
 import { configOf, lookup } from '../cli/config.ts';
 import { OLDER_WORKSPACE, liveSnapshot, liveWorkspace, postAction } from '../cli/live.ts';
@@ -225,7 +226,7 @@ export function createTools(options: ToolOptions): Tools {
       const checked = await act(input);
       if ('content' in checked) return checked;
       if (!checked.dry) return await perform(checked.action, checked.args, origin);
-      const outcome = await dryRun({ store: new Store(projectDir), github, llm: newLlm() }, checked.action, checked.args);
+      const outcome = await dryRun({ store: new Store(projectDir), github, llm: newLlm(), port, busy: held && busyNow(held.app.runtime.context) }, checked.action, checked.args);
       return outcome.code === 0 ? result(outcome.text, { action: checked.action, dry_run: true, message: outcome.text }) : refused(outcome.text);
     }
     // The command line does not open the editor in somebody's browser either.

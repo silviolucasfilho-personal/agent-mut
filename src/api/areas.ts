@@ -453,7 +453,7 @@ function traceTree({ dashboard }: ApiContext, query: URLSearchParams) {
 }
 
 export const AREAS: readonly Area[] = [
-  { name: 'board', stored: ['specs', 'flow.json', 'agents', 'meta.json', 'runs', 'runs-remote.json', ...USAGE], memory: ['specs', 'flow', 'agents', 'settings', 'runs', 'steps', 'progress'], read: board },
+  { name: 'board', stored: ['specs', 'flow.json', 'flows.json', 'agents', 'meta.json', 'runs', 'runs-remote.json', ...USAGE], memory: ['specs', 'flow', 'agents', 'settings', 'runs', 'steps', 'progress'], read: board },
   { name: 'spec', stored: ['specs', 'comments', 'flow.json', 'agents', 'meta.json', 'bus', ...USAGE], memory: ['specs', 'flow', 'agents', 'steps', 'progress'], read: spec },
   { name: 'flow', stored: ['flow.json', 'agents', 'meta.json'], memory: ['flow', 'agents'], read: flow },
   { name: 'budgets', stored: ['flow.json'], memory: ['flow'], read: budgets },

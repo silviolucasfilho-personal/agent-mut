@@ -278,7 +278,7 @@ export async function work(
 
 /** `--dry-run` of a command that is an action: the checks, what would change, and no change. */
 async function dryRunCommand(ctx: CommandContext, name: string, input: JsonObject): Promise<number> {
-  const outcome = await dryRun({ store: ctx.store, github: ctx.github, llm: ctx.newLlm(ctx.values.model) }, name, input);
+  const outcome = await dryRun({ store: ctx.store, github: ctx.github, llm: ctx.newLlm(ctx.values.model), port: ctx.port }, name, input);
   (outcome.code === 0 ? process.stdout : process.stderr).write(`${outcome.text}\n`);
   if (outcome.code !== 0) showDetail();
   return outcome.code;

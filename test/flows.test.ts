@@ -2,7 +2,9 @@
 
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +12,8 @@ import { promisify } from 'node:util';
 import { actionNames } from '../src/agents/action-registry.ts';
 import { runController } from '../src/agents/builtin.ts';
 import { boardState } from '../src/agents/views/state.ts';
+import { AREAS } from '../src/api/areas.ts';
+import { createApp } from '../src/server.ts';
 import { Bus } from '../src/bus/bus.ts';
 import { dryRun } from '../src/cli/change.ts';
 import { rebuild } from '../src/cli/commands.ts';
@@ -205,7 +209,7 @@ test('the active flow, a dry run and an unknown name write nothing', async () =>
   assert.deepEqual(files(made.store), before);
 });
 
-test('a switch is refused while a run is going or an agent works, also as a dry run', async () => {
+test('a switch is refused while a run is going or an agent works', async () => {
   const made = workspace();
   const spec = made.store.createSpec({ title: 'Login' });
   const controller = runController(made.runtime.context);
@@ -215,8 +219,79 @@ test('a switch is refused while a run is going or an agent works, also as a dry 
   Object.defineProperty(controller, 'running', { get: () => false });
   made.store.setRunning(spec.id, true);
   assert.match((await send(made, 'flow.use', { id: 'board' })).failure, /An agent is working/);
-  assert.match((await dryRun({ store: made.store, github: undefined, llm: new FakeLlm() }, 'flow.use', { id: 'board' })).text, /An agent is working/);
   assert.deepEqual(files(made.store), before);
+});
+
+test('a dry run from the command line reports the run and the working agent of the running workspace', async (t) => {
+  const project = tempProject();
+  const store = new Store(project);
+  const spec = store.createSpec({ title: 'Login' });
+  const app = createApp({ store, llm: new FakeLlm(), github: undefined });
+  app.server.listen(0, '127.0.0.1');
+  await once(app.server, 'listening');
+  t.after(() => {
+    app.server.closeAllConnections();
+    app.server.close();
+  });
+  const { port } = app.server.address() as AddressInfo;
+  const commands = [
+    ['act', 'flow.use', '{"id":"board"}'],
+    ['config', 'set', 'flow.active', '"board"'],
+  ];
+  const refused = async (message: RegExp): Promise<void> => {
+    for (const command of commands) {
+      const args = [bin, ...command, '--dry-run', '--port', String(port), '--no-github'];
+      await assert.rejects(promisify(execFile)('node', args, { cwd: project, env: { ...process.env, AGENT_MUT_LANGFUSE: 'off' } }), message);
+    }
+  };
+  store.setRunning(spec.id, true);
+  await refused(/An agent is working/);
+  store.setRunning(spec.id, false);
+  Object.defineProperty(runController(app.runtime.context), 'running', { get: () => true });
+  await refused(/A run is going/);
+  assert.equal(store.activeFlowId(), 'full');
+});
+
+test('a claim on a card in a closing column does not block a switch', async () => {
+  const github = new FakeGitHub();
+  const made = workspace({ github });
+  const spec = made.store.createSpec({ title: 'Shipped', column: 'done' });
+  const { number } = await github.createIssue({ title: 'Shipped', body: '', labels: ['spec'] });
+  made.store.saveSpec({ ...spec, issue: number });
+  await new Bus({ github, dir: join(tempProject(), '.agent-mut'), id: 'p-one', harness: 'unknown', host: 'host', clock: () => github.now() }).take(number);
+  assert.equal((await send(made, 'flow.use', { id: 'board' })).applied, true);
+  assert.equal(made.store.activeFlowId(), 'board');
+});
+
+test('an issue of the stored flows is never imported as a card, also with the spec label', async () => {
+  const github = new FakeGitHub();
+  const made = workspace({ github });
+  await github.createIssue({ title: 'agent-mut flows', body: jsonBlock({ active: 'full', flows: {} }), labels: [FLOWS_ISSUE_LABEL, 'spec'] });
+  await syncAll(made.store, github);
+  assert.deepEqual(made.store.allSpecs(), []);
+});
+
+test('a flows.json written by another process is told to the Board', () => {
+  assert.ok(AREAS.find((area) => area.name === 'board')!.stored.includes('flows.json'));
+});
+
+test('a copy made in one workspace does not erase the flow that another one stored', async () => {
+  const github = new FakeGitHub();
+  const made = workspace({ github });
+  const there = workspace({ github });
+  await syncAll(made.store, github);
+  await syncAll(there.store, github);
+
+  await made.act('flow.copy', { id: 'mine' });
+  await there.act('flow.use', { id: 'board' });
+  await syncAll(there.store, github);
+  await syncAll(made.store, github);
+  const shared = extractJsonBlock(issueOf(github, FLOWS_ISSUE_LABEL)!.body) as { flows: object };
+  assert.deepEqual(Object.keys(shared.flows).sort(), ['full', 'mine']);
+  assert.deepEqual(Object.keys(made.store.flows().flows).sort(), ['full', 'mine']);
+
+  await syncAll(there.store, github);
+  assert.deepEqual(Object.keys(there.store.flows().flows).sort(), ['full', 'mine']);
 });
 
 test('a switch is refused while a session holds a claim on a card', async () => {
@@ -377,14 +452,14 @@ test("the flows issue: a local change wins, then only an admin's edit of the low
   await github.editIssue(issue.number, { body: other });
   await made.act('flow.copy', { id: 'two' });
   await syncAll(store, github);
-  assert.deepEqual(Object.keys(store.flows().flows), ['mine', 'two']);
-  assert.deepEqual(Object.keys((extractJsonBlock(issueOf(github, FLOWS_ISSUE_LABEL)!.body) as { flows: object }).flows), ['mine', 'two']);
+  assert.deepEqual(Object.keys(store.flows().flows), ['theirs', 'mine', 'two']);
+  assert.deepEqual(Object.keys((extractJsonBlock(issueOf(github, FLOWS_ISSUE_LABEL)!.body) as { flows: object }).flows), ['theirs', 'mine', 'two']);
 
   await github.createIssue({ title: 'agent-mut flows', body: jsonBlock({ active: 'full', flows: {} }), labels: [FLOWS_ISSUE_LABEL] });
   github.editors.set(issue.number, 'bob');
   await github.editIssue(issue.number, { body: other });
   await syncAll(store, github);
-  assert.deepEqual(Object.keys(store.flows().flows), ['mine', 'two']);
+  assert.deepEqual(Object.keys(store.flows().flows), ['theirs', 'mine', 'two']);
 
   github.editors.set(issue.number, 'alice');
   await github.editIssue(issue.number, { body: other });

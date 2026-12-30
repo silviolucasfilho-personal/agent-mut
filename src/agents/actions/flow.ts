@@ -13,7 +13,7 @@ import { effectiveGuardrails, readGuardrails } from '../../guardrails/check.ts';
 import { requireAdminStep } from '../step-trace.ts';
 import { runInProgress } from './run.ts';
 import { errorMessage, failAction, textOf } from '../runtime.ts';
-import type { Agent, Context, Handler } from '../runtime.ts';
+import type { Agent, Busy, Context, Handler } from '../runtime.ts';
 import { isRecord } from '../steps/shared.ts';
 
 // ---------------------------------------------------------------------------
@@ -236,6 +236,13 @@ function checkStranded(store: Store, id: string, next: Flow): void {
   throw new Refusal(`Switching to "${id}" would strand cards: ${cards.join(', ')}. Move them first to one of: ${takes.map((c) => c.title).join(', ')}.`);
 }
 
+/** What this process is doing that refuses a switch; undefined when nothing. */
+export function busyNow(context: Context): Busy | undefined {
+  const run = runInProgress(context);
+  const agent = context.store.running.size > 0;
+  return run || agent ? { run, agent } : undefined;
+}
+
 /** Makes the flow `id` the active one. `config set flow.active` comes here too. */
 async function useFlow(input: JsonObject, context: Context): Promise<void> {
   const { store, dashboard } = context;
@@ -247,8 +254,9 @@ async function useFlow(input: JsonObject, context: Context): Promise<void> {
   // Everything is read again after that wait, and nothing waits from here to the write.
   if (already()) return dashboard.status(`"${id}" is already the active flow. Nothing was changed.`);
   const next = targetFlow(store, id);
-  if (runInProgress(context)) throw new Refusal('A run is going, so the flow cannot be switched. Stop the run first.');
-  if (store.running.size > 0) throw new Refusal('An agent is working, so the flow cannot be switched. Wait until it has finished.');
+  const busy = context.busyElsewhere ?? busyNow(context);
+  if (busy?.run) throw new Refusal('A run is going, so the flow cannot be switched. Stop the run first.');
+  if (busy?.agent) throw new Refusal('An agent is working, so the flow cannot be switched. Wait until it has finished.');
   if (claimed) throw new Refusal(`A session holds a claim on "${claimed.title}", so the flow cannot be switched. Release the claim first.`);
   checkStranded(store, id, next);
   try {
