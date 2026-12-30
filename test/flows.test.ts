@@ -154,7 +154,8 @@ test('an edit of a flow is there after leaving it and coming back', async () => 
   const made = workspace();
   await made.act('rules.save', { rules: { allowedMoves: { backlog: ['spec'] } } });
   await made.act('flow.use', { id: 'short' });
-  assert.equal(made.store.flow.rules, undefined);
+  // Compared as a boolean: asserting on `rules` itself would narrow its type for the rest of the test.
+  assert.equal(made.store.flow.rules === undefined, true);
   await made.act('rules.save', { rules: { allowedMoves: { backlog: ['build'] } } });
   await made.act('flow.use', { id: 'full' });
   assert.deepEqual(made.store.flow.rules?.allowedMoves, { backlog: ['spec'] });
