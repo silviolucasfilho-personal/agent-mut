@@ -93,7 +93,7 @@ const titled = <T extends { title: string }>(items: T[]) => items.map((item) => 
  * `memory` of its entry in `AREAS`):
  * - `done`: the request. `doneModes`: fixed.
  * - `columns` (ids, titles, agents, limits, `closes`, `off`): the flow.
- * - `switchedOff`, `sessionColumns`: the flow and the agents.
+ * - `flow` (the active flow's id, when not `full`), `switchedOff`, `sessionColumns`: the flow and the agents.
  * - `count`, `total`, `cards`, `archived`: the specs; "agent working" and `progress` also the running agents and their
  *   progress; "waiting for a worker" also the agents; "human needed" and `claim` are kept in the specs.
  * - `iteration`: the settings. `run`: the runs, those of other workspaces included.

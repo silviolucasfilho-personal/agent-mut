@@ -1,6 +1,7 @@
 // Sharing through GitHub issues.
 //   spec   <-> an issue labelled `spec`; its column is the label `flow:<column id>`
 //   flow   <-> one issue labelled `agent-mut:flow` with the definition in a JSON block
+//   flows  <-> one issue labelled `agent-mut:flows` with `flows.json` in a JSON block, once that file exists
 //   agent  <-> an issue labelled `agent-mut:agent` with the whole agent (see `agent-issue.ts`)
 // Saved screens are not synced: an issue labelled `agent-mut:views` is never read or written.
 // A local change that has not been shared yet (dirty) wins over the remote copy, except for a spec's title and body:
@@ -25,8 +26,8 @@ import type { Mark, Text, Verdict } from '../core/conflict.ts';
 import { MARKED_ON_GITHUB, applyFields, emptyFields, localFields, mergeBlock, sameField, sameFields, withField, writtenBase } from './block-merge.ts';
 import { joinDamagedBody, joinIssueBody, splitIssueBody } from './spec-block.ts';
 import type { Block, BlockFields } from './spec-block.ts';
-import { DEFAULT_BUDGETS, FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow } from '../core/flow.ts';
-import type { Flow } from '../core/flow.ts';
+import { DEFAULT_BUDGETS, FLOW_LABEL_PREFIX, HUMAN_LABEL, ITERATION_LABEL, SPEC_LABEL, columnLabel, fallbackColumn, normalizeFlow, readFlows } from '../core/flow.ts';
+import type { Flow, Flows } from '../core/flow.ts';
 import { DEFAULT_HARNESS, TOOL_HARNESSES, harnessById, harnessChoice, harnessList, harnessSetting, toolUnavailable } from '../agents/harness.ts';
 import type { HarnessChoice } from '../agents/harness.ts';
 import { AGENT_NAME, normalizeTools } from '../core/store.ts';
@@ -42,6 +43,7 @@ import { budgetsInput, limitsOf, mergeLimits } from '../core/budget.ts';
 import type { Limits } from '../core/budget.ts';
 
 export const FLOW_ISSUE_LABEL = 'agent-mut:flow';
+export const FLOWS_ISSUE_LABEL = 'agent-mut:flows';
 export const AGENT_ISSUE_LABEL = 'agent-mut:agent';
 /** The label of the views issue that earlier versions wrote. It stays as it is on GitHub, and is never a spec. */
 const VIEWS_LABEL = 'agent-mut:views';
@@ -355,6 +357,42 @@ async function syncFlow(store: Store, github: GitHub, report: SyncReport): Promi
   } catch (error) {
     report.notes.push(`The flow in issue #${remote.number} was ignored: ${syncText(error, taken)}`);
   }
+}
+
+function flowsIssueBody(flows: Flows): string {
+  return [
+    'This issue shares the **agent-mut flows**: which flow is active, and the stored ones.',
+    'It is written by agent-mut.',
+    '',
+    jsonBlock(flows),
+  ].join('\n');
+}
+
+/** As `syncFlow`, for `flows.json`: a local change wins, otherwise an admin's change on GitHub is taken. */
+async function syncFlows(store: Store, github: GitHub, report: SyncReport): Promise<void> {
+  const remote = (await github.listIssues(FLOWS_ISSUE_LABEL, 'open')).sort((a, b) => a.number - b.number)[0];
+  const local = store.sharedFlows();
+  if (local && (!remote || store.flowsDirty)) {
+    if (remote) await github.editIssue(remote.number, { body: flowsIssueBody(local) });
+    else {
+      await github.ensureLabels([{ name: FLOWS_ISSUE_LABEL, color: '5319e7', description: 'The agent-mut stored flows' }]);
+      await github.createIssue({ title: 'agent-mut flows', body: flowsIssueBody(local), labels: [FLOWS_ISSUE_LABEL] });
+    }
+    store.setFlowsDirty(false);
+    report.pushed++;
+    return;
+  }
+  if (!remote) return;
+  const raw = extractJsonBlock(remote.body) as { flows?: unknown } | undefined;
+  if (typeof raw?.flows !== 'object') {
+    report.notes.push(`The flows in issue #${remote.number} were ignored: it holds no readable block.`);
+    return;
+  }
+  const next = readFlows(raw);
+  if (local && encodeJson(next) === encodeJson(local)) return;
+  if (!(await editedByAdmin(store, github, remote))) return;
+  store.writeFlows(keepLocal(local, next));
+  report.pulled++;
 }
 
 /** `recreate`: the first sync of a workspace with a GitHub that agent-mut already shares through, or a retry of it. */
@@ -797,8 +835,8 @@ async function syncSpecs(store: Store, github: GitHub, report: SyncReport, keep:
   const remotes = new Map<number, Issue>();
 
   for (const remote of await github.listIssues(SPEC_LABEL, 'all')) {
-    // The bus issue, a task of a spec, a run and the views are never specs, also when somebody gives them the label.
-    if ([BUS_LABEL, TASK_LABEL, RUN_LABEL, VIEWS_LABEL].some((label) => remote.labels.includes(label))) continue;
+    // The bus issue, a task of a spec, a run, the flows and the views are never specs, also when somebody gives them the label.
+    if ([BUS_LABEL, TASK_LABEL, RUN_LABEL, VIEWS_LABEL, FLOWS_ISSUE_LABEL].some((label) => remote.labels.includes(label))) continue;
     remotes.set(remote.number, remote);
     const local = store.specByIssue(remote.number);
     const column = columnOfIssue(remote, flow);
@@ -1208,6 +1246,7 @@ export async function syncAll(store: Store, github: GitHub, options: SyncOptions
     const recreate = store.recreating || (first && (await github.listIssues(FLOW_ISSUE_LABEL, 'open')).length > 0);
     store.setRecreating(recreate);
     await syncFlow(store, github, report);
+    await syncFlows(store, github, report);
     await github.ensureLabels(
       store.flow.columns.map((column) => ({ name: columnLabel(column.id), color: 'c5def5', description: `agent-mut column: ${column.title}` })),
     );

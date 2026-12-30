@@ -51,6 +51,7 @@ How to read the render:
 | --- | --- |
 | See the configuration (flow, rules, budgets, checks, guardrails, agents, settings) | `agent-mut config get [path]`; secrets show only whether they are set |
 | Change one part of the configuration | `agent-mut config set <path> <json>` |
+| Keep several flows | `agent-mut act flow.use '{"id":"short"}'` picks one (`full`, `short`, `board` or a copy), `flow.copy '{"id":"my-flow"}'` saves a copy of the active one; `agent-mut config get flows` lists them |
 | Send an action | `agent-mut act <action> '<json>'`; the table at the end lists every action |
 | Try a change without making it | add `--dry-run`: it runs the checks, says what would change in words and as a diff, and changes nothing |
 

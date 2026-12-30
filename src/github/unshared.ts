@@ -39,7 +39,7 @@ function specs(store: Store): string[] {
 function flow(store: Store): string[] {
   // A flow that was never shared loses nothing while it is still the default one.
   const own = (): boolean => JSON.stringify(normalizeFlow(store.flow)) !== JSON.stringify(normalizeFlow(defaultFlow()));
-  return store.flowDirty || (store.flowIssue === undefined && own()) ? ['the flow'] : [];
+  return [...(store.flowDirty || (store.flowIssue === undefined && own()) ? ['the flow'] : []), ...(store.flowsDirty ? ['the stored flows'] : [])];
 }
 
 function agents(store: Store): string[] {

@@ -26,9 +26,11 @@ export function configOf(store: Store, env: NodeJS.ProcessEnv = process.env): Pl
   const { flow } = store;
   const secrets: Plain = {};
   for (const name of ['ANTHROPIC_API_KEY', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY', 'GH_TOKEN', 'GITHUB_TOKEN']) secrets[name] = { set: (env[name] ?? '') !== '' };
+  const { active, flows } = store.flows();
   const config: Plain = {
     flow: {
       name: flow.name,
+      active,
       // The rows as `flow.columns` takes them back.
       columns: flow.columns.map((column) => ({
         id: column.id,
@@ -44,6 +46,7 @@ export function configOf(store: Store, env: NodeJS.ProcessEnv = process.env): Pl
         ...(column.worker ? { worker: column.worker } : {}),
       })),
     },
+    flows: [...new Set([active, ...Object.keys(flows)])].sort().map((id) => ({ id, ...(id === active ? { active: true } : {}) })),
     rules: flow.rules ?? emptyRules(),
     budgets: effectiveBudgets(flow),
     checks: readChecks({}, flow.checks),
@@ -97,7 +100,7 @@ export function lookup(config: Plain, path: string | undefined): { found: true; 
 }
 
 /** The parts that `config set` changes, for the message of a refusal. */
-export const SETTABLE = 'flow.columns, rules, budgets, checks, guardrails, agents.<name>, settings.assistant';
+export const SETTABLE = 'flow.columns, rules, budgets, checks, guardrails, agents.<name>, settings.assistant, flow.active';
 
 /** The action of the web app that saves a part, the input to send it, and an example of the value. */
 export interface Plan {
@@ -118,7 +121,8 @@ export function plan(path: string, value: unknown): { plan: Plan } | { refusal: 
     // `config get` shows the agent as `agent`; the flow action reads `agentSel`.
     const rows = Array.isArray(value) ? value.map((row) => (isObject(row) && typeof row.agent === 'string' && row.agentSel === undefined ? { ...row, agentSel: [row.agent] } : row)) : value;
     found = { name: 'flow.save', input: { columns: rows, switches: true }, example: ACTIONS['flow.save']!.example.columns };
-  } else if (key === 'rules') found = { name: 'rules.save', input: { rules: value }, example: ACTIONS['rules.save']!.example.rules };
+  } else if (key === 'flow.active') found = { name: 'flow.use', input: { id: value }, example: ACTIONS['flow.use']!.example.id };
+  else if (key === 'rules') found = { name: 'rules.save', input: { rules: value }, example: ACTIONS['rules.save']!.example.rules };
   else if (key === 'budgets' || key === 'checks' || key === 'guardrails') {
     const name = key === 'budgets' ? 'budget.save' : `${key}.save`;
     found = { name, input: isObject(value) ? value : { [key]: value }, example: ACTIONS[name]!.example };

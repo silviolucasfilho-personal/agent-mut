@@ -23,6 +23,7 @@ export function boardMarkdown(state: BoardState, options: WriteOptions = {}): st
   return paragraphs(
     '## Board',
     inline(line(state.run), button(options, 'Start run', 'run.start'), button(options, 'Stop run', 'run.stop'), button(options, 'Report', 'run.report')),
+    state.flow ? line(`Flow: ${state.flow}`) : '',
     state.switchedOff ? line(switchedOffText(state.switchedOff)) : '',
     state.sessionColumns ? line(sessionColumnsText(state.sessionColumns)) : '',
     iteration,

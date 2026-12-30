@@ -168,7 +168,8 @@ interface BoardLine {
   specs: Array<{ ref: string; title: string; dirty: boolean; working?: boolean; waiting?: string; progress?: string }>;
 }
 
-export function printBoard(lines: BoardLine[], switchedOff?: SwitchedOff, sessions?: string[]): void {
+export function printBoard(lines: BoardLine[], switchedOff?: SwitchedOff, sessions?: string[], flow?: string): void {
+  if (flow) process.stdout.write(`Flow: ${flow}\n`);
   for (const line of lines) {
     // A switched-off column is left out once it is empty.
     if (line.off && line.specs.length === 0) continue;

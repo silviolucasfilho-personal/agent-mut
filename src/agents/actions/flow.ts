@@ -3,12 +3,15 @@
 
 import type { JsonObject } from '../../core/json.ts';
 import { checkBase, checkFields, columnFields, ruleFields } from '../../api/drafted.ts';
+import { Bus, newPeerId } from '../../bus/bus.ts';
 import { missingItem } from '../../core/failures.ts';
-import { checkSwitchOff, effectiveBudgets, emptyRules, isActiveColumn, keepActive, keepWorker, normalizeFlow, readBudgets, readChecks, readRules } from '../../core/flow.ts';
+import { FLOW_ID, SHIPPED_FLOW_IDS, activeColumns, checkSwitchOff, effectiveBudgets, emptyRules, isActiveColumn, keepActive, keepWorker, normalizeFlow, readBudgets, readChecks, readRules, shippedFlow } from '../../core/flow.ts';
 import type { Column, Flow, FlowRules } from '../../core/flow.ts';
 import { Refusal } from '../../core/refusal.ts';
+import type { Spec, Store } from '../../core/store.ts';
 import { effectiveGuardrails, readGuardrails } from '../../guardrails/check.ts';
 import { requireAdminStep } from '../step-trace.ts';
+import { runInProgress } from './run.ts';
 import { errorMessage, failAction, textOf } from '../runtime.ts';
 import type { Agent, Context, Handler } from '../runtime.ts';
 import { isRecord } from '../steps/shared.ts';
@@ -197,6 +200,84 @@ function setWorker(input: JsonObject, context: Context): void {
   dashboard.status(`${names} ${changed.size === 1 ? 'is' : 'are'} now worked by ${worker === 'session' ? 'a session' : 'agent-mut'}. Sync to share it.`);
 }
 
+/**
+ * The flow that picking `id` would make active: the stored one, else a shipped one as first made. The budgets,
+ * guardrails, checks and project stay those of the workspace.
+ */
+function targetFlow(store: Store, id: string): Flow {
+  const { flows } = store.flows();
+  const definition = Object.hasOwn(flows, id) ? flows[id] : id === 'short' || id === 'board' ? shippedFlow(id, store.flow) : undefined;
+  if (!definition) throw new Refusal(`There is no flow named "${id}".`);
+  const { budgets, guardrails, checks, project } = store.flow;
+  return normalizeFlow({ budgets, guardrails, checks, project, ...definition });
+}
+
+/** A card that a session holds a claim on. A card in a closing column has no work to claim. */
+async function claimedCard({ store, bus, github }: Context): Promise<Spec | undefined> {
+  // A process without a peer of its own still reads the claims: `heldClaim` writes nothing.
+  const reader = bus ?? (github && new Bus({ github, dir: store.dir, id: newPeerId(), harness: 'cli' }));
+  if (!reader) return undefined;
+  const closing = new Set(store.flow.columns.filter((c) => c.closes).map((c) => c.id));
+  for (const spec of store.specs()) {
+    if (spec.issue !== undefined && !closing.has(spec.column) && (await reader.heldClaim(spec.issue))) return spec;
+  }
+  return undefined;
+}
+
+/** Refuses a switch to `next` that would leave a card in a column that is not there or is switched off. */
+function checkStranded(store: Store, id: string, next: Flow): void {
+  const takes = activeColumns(next);
+  const stranded = store.specs().filter((spec) => !takes.some((column) => column.id === spec.column));
+  if (stranded.length === 0) return;
+  const cards = stranded.map((spec) => {
+    const column = store.flow.columns.find((c) => c.id === spec.column)?.title ?? spec.column;
+    return `"${spec.title}"${spec.issue === undefined ? '' : ` (#${spec.issue})`} in "${column}"`;
+  });
+  throw new Refusal(`Switching to "${id}" would strand cards: ${cards.join(', ')}. Move them first to one of: ${takes.map((c) => c.title).join(', ')}.`);
+}
+
+/** Makes the flow `id` the active one. `config set flow.active` comes here too. */
+async function useFlow(input: JsonObject, context: Context): Promise<void> {
+  const { store, dashboard } = context;
+  const id = textOf(input, 'id', 80);
+  const already = (): boolean => id === store.activeFlowId();
+  if (already()) return dashboard.status(`"${id}" is already the active flow. Nothing was changed.`);
+  targetFlow(store, id);
+  const claimed = await claimedCard(context);
+  // Everything is read again after that wait, and nothing waits from here to the write.
+  if (already()) return dashboard.status(`"${id}" is already the active flow. Nothing was changed.`);
+  const next = targetFlow(store, id);
+  if (runInProgress(context)) throw new Refusal('A run is going, so the flow cannot be switched. Stop the run first.');
+  if (store.running.size > 0) throw new Refusal('An agent is working, so the flow cannot be switched. Wait until it has finished.');
+  if (claimed) throw new Refusal(`A session holds a claim on "${claimed.title}", so the flow cannot be switched. Release the claim first.`);
+  checkStranded(store, id, next);
+  try {
+    store.switchFlow(id, next);
+  } catch {
+    // The raw error names a local path.
+    throw new Refusal('The flow could not be written. Check that the files in .agent-mut/ can be written.');
+  }
+  const note = `switched to the flow "${id}"`;
+  context.changes?.push(note);
+  store.log('flow', note);
+  dashboard.status(`The flow "${id}" is active: ${next.columns.map((c) => c.title).join(' → ')}. Sync to share it.`);
+}
+
+/** Saves a copy of the active flow under a new name. */
+function copyFlow(input: JsonObject, context: Context): void {
+  const { store, dashboard } = context;
+  const id = typeof input.id === 'string' ? input.id : '';
+  if (!FLOW_ID.test(id)) throw new Refusal(`"${id.slice(0, 40)}" is not a valid flow name: use 1 to 32 lowercase letters, digits and hyphens.`);
+  if (SHIPPED_FLOW_IDS.includes(id)) throw new Refusal(`"${id}" is the name of a shipped flow. Choose another name.`);
+  const { active, flows } = store.flows();
+  if (id === active || Object.hasOwn(flows, id)) throw new Refusal(`There is already a flow named "${id}". Choose another name.`);
+  store.copyFlow(id);
+  const note = `copied the active flow to "${id}"`;
+  context.changes?.push(note);
+  store.log('flow', note);
+  dashboard.status(`Saved the flow "${id}"; "${active}" stays active. Sync to share it.`);
+}
+
 /** Refuses the change, and says why, unless the user is an admin. */
 const adminOnly = (handler: Handler): Handler => async (input, context) => {
   await requireAdminStep(context, 'change-columns', 'change the board columns');
@@ -228,6 +309,8 @@ export const flowAgent: Agent = {
     down: adminOnly((input, context) => reorder(input, context, 1)),
     switchColumn: adminOnly(switchColumn),
     setWorker: adminOnly(setWorker),
+    use: adminOnly(useFlow),
+    copy: adminOnly(copyFlow),
   },
 };
 

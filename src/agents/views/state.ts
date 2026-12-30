@@ -6,7 +6,7 @@ import { ACTIVITY_PAGE, agentNames, filterActivity, formatCount, originSuffix } 
 import { DONE_MODES } from '../../core/doneFilter.ts';
 import type { DoneMode } from '../../core/doneFilter.ts';
 import { listMarkdownFiles, readMarkdownFile } from '../../core/files.ts';
-import { isActiveColumn } from '../../core/flow.ts';
+import { DEFAULT_FLOW_ID, isActiveColumn } from '../../core/flow.ts';
 import { agentData, flowData } from './data.ts';
 import { reportText, runChoice, runReportData } from '../run-report.ts';
 import type { ChatProposal, RunRecord } from '../../core/store.ts';
@@ -55,6 +55,12 @@ export function sessionColumns(store: Store): string[] | undefined {
 /** The line of `status` and `render` that names the session columns. */
 export const sessionColumnsText = (titles: string[]): string => `Worked by a session — columns: ${titles.join(', ')}`;
 
+/** The id of the active flow as `status`, `render` and the Board name it; undefined for the default one. */
+export function namedFlow(store: Store): string | undefined {
+  const id = store.activeFlowId();
+  return id === DEFAULT_FLOW_ID ? undefined : id;
+}
+
 /** The Board, with the closing column(s) filtered by `mode` as of `now`. */
 export function boardState(store: Store, mode: DoneMode, now: number) {
   const cards = boardData(store, mode, now) as Record<string, CardState[]>;
@@ -62,8 +68,11 @@ export function boardState(store: Store, mode: DoneMode, now: number) {
   const specs = store.specs();
   const off = switchedOff(store);
   const sessions = sessionColumns(store);
+  const flow = namedFlow(store);
   return {
     done: mode,
+    // Only there when it is not the default one.
+    ...(flow ? { flow } : {}),
     // Only there when something is switched off, as the `off` of a column is.
     ...(off ? { switchedOff: off } : {}),
     ...(sessions ? { sessionColumns: sessions } : {}),

@@ -170,6 +170,22 @@ under each tab of the earlier version, and the `startId` and `repo` of `GET /api
 two again and again, without a pause, until their `startId` is the same. The stream holds it in a comment and stays open until the client closes it, or
 for 30 seconds: an earlier `act` takes a stream that ends before the answer of `message` for a lost connection.
 
+## Refusals of the flows
+
+`flow.use` (also as `config set flow.active`) and `flow.copy` refuse with these reasons:
+
+| Case | Reason |
+| --- | --- |
+| Unknown flow | There is no flow named "x". |
+| Invalid name | "X" is not a valid flow name: use 1 to 32 lowercase letters, digits and hyphens. |
+| Shipped name | "full" is the name of a shipped flow. Choose another name. |
+| Taken name | There is already a flow named "x". Choose another name. |
+| Run going | A run is going, so the flow cannot be switched. Stop the run first. |
+| Agent working | An agent is working, so the flow cannot be switched. Wait until it has finished. |
+| Claimed card | A session holds a claim on "Login", so the flow cannot be switched. Release the claim first. |
+| Stranded cards | Switching to "short" would strand cards: "Login" (#12) in "Plan". Move them first to one of: Backlog, Build, Review, Done. |
+| Not written | The flow could not be written. Check that the files in .agent-mut/ can be written. |
+
 ## Full and partial failures
 
 - A **full failure** means nothing was applied.

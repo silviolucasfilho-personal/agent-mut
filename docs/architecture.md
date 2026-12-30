@@ -10,6 +10,7 @@ is a cache that can be rebuilt from them, plus the few things that stay on one m
 | --- | --- | --- |
 | Spec | One issue labelled `spec`. Title and text are the issue's; the column is the label `flow:<column id>`; "human needed" is the label `human needed`. | The reason and questions of a mark, the dependencies and the completion time are in a hidden block of the body. A closed issue is in the closing column; one closed as "not planned" is archived. |
 | Flow | The open issue labelled `agent-mut:flow`, as a JSON block: columns, rules, budgets, checks, guardrails and the Project's number. | With several, the lowest number. Only an admin's edit is applied. |
+| Stored flows | The open issue labelled `agent-mut:flows`, with `.agent-mut/flows.json` as a JSON block: the active flow's id and the stored flows. Made once that file exists. | As the flow. |
 | Agent | One issue labelled `agent-mut:agent` per agent, with its instructions and settings. | Only an admin's edit is applied. Langfuse never overrides the issue: it gets a copy of the instructions, and the agent runs on its own. |
 | Steps | One comment per finished step, on the spec's issue. A step of a spec with no issue goes on its run's issue, or on the spec's issue once it has one. | Records of budget use are comments too. The step of a delegated task with no spec is on the bus issue. |
 | Runs | One issue per run, labelled `agent-mut:run`, closed when the run ends. | No spec, and not on the Project. |

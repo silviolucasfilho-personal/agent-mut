@@ -49,6 +49,8 @@ export const TRIED_ON_A_COPY = new Set([
   'flow.down',
   'flow.switchColumn',
   'flow.setWorker',
+  'flow.use',
+  'flow.copy',
   'budget.save',
   'rules.save',
   'guardrails.save',
@@ -74,6 +76,8 @@ export async function dryRun(options: { store: Store; github: GitHub | undefined
   try {
     cpSync(store.dir, join(scratch, '.agent-mut'), { recursive: true });
     const copy = new Store(scratch);
+    // Which agents work is known in memory only: a switch of the flow is refused while one does.
+    for (const id of store.running) copy.running.add(id);
     const before = configOf(copy);
     const app = createApp({ store: copy, llm: options.llm, github: options.github });
     const report = await runAndReport(app.runtime, { name, context: input as never });
