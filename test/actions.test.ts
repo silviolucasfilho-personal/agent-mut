@@ -155,7 +155,7 @@ test('every removed Customize action is refused as unknown, is not listed, and t
   }
   const get = await cli(dir, ['config', 'get', 'views.customizations']);
   assert.equal(get.code, 1);
-  assert.match(get.stderr, /There is no "views" in the configuration\. It has: flow, rules, budgets, checks, guardrails, agents, settings\./);
+  assert.match(get.stderr, /There is no "views" in the configuration\. It has: flow, flows, rules, budgets, checks, guardrails, agents, settings\./);
   const set = await cli(dir, ['config', 'set', 'views.customizations', '{}']);
   assert.equal(set.code, 1);
   assert.match(set.stderr, /config set cannot change "views\.customizations"/);
