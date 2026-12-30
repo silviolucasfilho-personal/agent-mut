@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { dryRun } from '../src/cli/change.ts';
 import { UNREAD_NEXT, UNREAD_WORKSPACE } from '../src/cli/live.ts';
 import { Store } from '../src/core/store.ts';
+import { OLD_SNAPSHOT } from '../src/old-client.ts';
 import { createApp } from '../src/server.ts';
 import { FakeLlm, tempProject } from './helpers.ts';
 
@@ -123,6 +124,21 @@ test('a stopped workspace, or another project on the port, is not running', asyn
     assert.equal(run.code, 0, run.stderr);
     assert.match(run.stdout, /^Run r1 /);
     assert.doesNotMatch(run.stdout, /read from/);
+  }
+});
+
+test("another project's workspace of an earlier version on the port is not running", async (t) => {
+  // By the one path that says whose workspace it is, for each kind of earlier version; `/api/snapshot` is not there.
+  for (const [path, body] of [['/api/steps', { entries: [] }], [OLD_SNAPSHOT, { messages: [] }]] as const) {
+    const other = tempProject();
+    const port = await listen(t, createServer((request, response) => {
+      if (request.url === path) return void response.end(JSON.stringify({ project: other, ...body }));
+      response.writeHead(404).end('Not found');
+    }));
+    const status = await cli(project(), port, ['status']);
+    assert.equal(status.code, 0, status.stderr);
+    assert.match(status.stdout, /^Backlog/, path);
+    assert.doesNotMatch(status.stdout, /read from/, path);
   }
 });
 
